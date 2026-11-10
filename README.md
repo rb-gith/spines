@@ -16,6 +16,13 @@ A cozy book tracker for your phone. Your books stand as colorful spines on three
 ## How to use
 
 - **Add a book:** tap **+ Add a book**. Only the title is required, and you can fill in the rest later.
+- **Paste text from a cover:** on the add-a-book form, open **📋 Paste text from a cover**.
+  1. Copy the cover's text with your phone's own camera tools: Google Lens on Android, or Live Text on iPhone. On iPhone you can also tap the box and choose **Scan Text**.
+  2. Paste the text. Each line becomes a button.
+  3. Choose **Title** or **Author**, then tap a line to fill it. Tap more lines to add them on, for titles that span two lines.
+  4. Fix any typos before saving.
+
+  The app doesn't read photos itself, so nothing is downloaded or sent anywhere.
 - **Open a book:** tap its spine. Each shelf scrolls sideways when it fills up.
 - **Find a book:** tap the magnifying glass and type part of a title or author. Accents don't matter, so "levi" also finds "Lévi".
 - **Move a book:** use the shelf buttons on its page. Moving it to **Finished** fills in today's date, which you can change, and asks for a rating, which you can skip.
@@ -40,6 +47,13 @@ The app always stays in light mode, even if the phone uses dark mode.
 | Not filled in | 39 px |
 
 **Height** varies a little per book, just for looks.
+
+**Look:** each spine is one color, with soft shading on its sides and a serif title, and no author name or label behind it.
+- Each book gets a fixed printed detail in a darker shade of its own color: double lines, bands, or single thin lines.
+- Books stand on a wooden plank.
+- The last book on each shelf leans against its neighbour.
+- It's all CSS, with no images, so the app stays small.
+- Older phones that can't mix colors in CSS show plain single-color spines.
 
 **Color** depends on categories, which are optional:
 
@@ -88,3 +102,5 @@ To try the app with sample books, add `?demo` to the address and open Settings. 
 ## Credits
 
 Made by gionzana. If you enjoy it, you can [buy me a coffee](https://buymeacoffee.com/gionzana) ☕
+
+Find more apps by me on [github](https://github.com/rb-gith?tab=repositories).

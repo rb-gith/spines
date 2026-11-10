@@ -183,7 +183,7 @@ const starLabel = n => n === 1 ? tr('starOne') : tr('starMany', n);
 
 function spineHtml(b) {
   const label = b.author ? `${b.title}, ${b.author}` : b.title;
-  return `<button class="spine${ui.justAdded === b.id ? ' pop' : ''}" data-act="open" data-id="${esc(b.id)}" aria-label="${esc(label)}"
+  return `<button class="spine d${hashOf(b.id) % 3}${ui.justAdded === b.id ? ' pop' : ''}" data-act="open" data-id="${esc(b.id)}" aria-label="${esc(label)}"
     style="--w:${spineWidth(b)}px;--h:${spineHeight(b)}px;${colorVars(colorOf(b))}"><span>${esc(b.title)}</span></button>`;
 }
 function starsHtml(value, act) {
@@ -333,7 +333,8 @@ function noticeHtml() {
   </div></div>`;
 }
 
-const creditHtml = () => `<footer class="credit">${tr('madeBy')} · <a href="https://buymeacoffee.com/gionzana" target="_blank" rel="noopener">${tr('coffee')}</a></footer>`;
+const creditHtml = () => `<footer class="credit">${tr('madeBy')} · <a href="https://buymeacoffee.com/gionzana" target="_blank" rel="noopener">${tr('coffee')}</a>
+  <span class="credit-more">${tr('moreApps', '<a href="https://github.com/rb-gith?tab=repositories" target="_blank" rel="noopener">github</a>')}</span></footer>`;
 
 /* ---------- Book lists: all the books on one shelf, or a search of every shelf ---------- */
 /* Accents are ignored, so "levi" also finds "Lévi" */
@@ -433,6 +434,7 @@ function formHtml(b) {
       <button type="button" class="icon-btn" data-act="back" aria-label="${tr('back')}">‹</button>
       <h2 class="book-title">${tr(isNew ? 'addBook' : 'editBook')}</h2>
     </header>
+    ${isNew ? pasteHtml() : ''}
     <label class="field"><span>${tr('titleRequired')}</span>
       <input type="text" id="book-title" name="title" value="${isNew ? '' : esc(b.title)}" maxlength="200" required pattern=".*\\S.*" title="${tr('titleError')}" autocomplete="off"></label>
     <label class="field"><span>${tr('author')}</span>
@@ -453,6 +455,46 @@ function formHtml(b) {
       ${isNew ? '' : `<button type="button" class="btn danger" data-act="delete">${tr('delete')}</button>`}
     </div>
   </form></div>`;
+}
+
+/* Paste text from a cover: the phone's own camera tools (Google Lens, Live Text) copy the text,
+   the person pastes it here and taps lines to fill the title and author. Nothing is downloaded or sent. */
+let paste = { target: 'title', used: {}, lines: [] };
+function pasteHtml() {
+  paste = { target: 'title', used: {}, lines: [] };
+  return `<details class="paste">
+    <summary>${tr('pasteOpen')}</summary>
+    <p class="paste-hint">${tr('pasteHint')}</p>
+    <textarea id="paste-text" rows="3" placeholder="${tr('pastePlaceholder')}" aria-label="${tr('pastePlaceholder')}"></textarea>
+    <div id="paste-pick" hidden>
+      <div class="paste-target"><span>${tr('pasteFill')}</span>
+        <button type="button" class="pill" data-act="paste-target" data-id="title" aria-pressed="true">${tr('pasteTitle')}</button>
+        <button type="button" class="pill" data-act="paste-target" data-id="author" aria-pressed="false">${tr('author')}</button>
+      </div>
+      <div class="paste-lines" id="paste-lines"></div>
+      <p class="paste-hint">${tr('pasteTip')}</p>
+    </div>
+  </details>`;
+}
+/* One line per row of pasted text: spaces tidied, repeats and lines without letters left out */
+function pasteLines(text) {
+  const seen = new Set();
+  return text.split(/\r\n|[\n\r]/).map(s => s.replace(/\s+/g, ' ').trim().slice(0, 200))
+    .filter(s => /\p{L}/u.test(s) && !seen.has(s.toLowerCase()) && seen.add(s.toLowerCase())).slice(0, 40);
+}
+function showPasteLines(text) {
+  paste.lines = pasteLines(text);
+  $('#paste-lines').innerHTML = paste.lines.map((s, i) => `<button type="button" class="paste-line" data-act="paste-line" data-n="${i}">${esc(s)}</button>`).join('');
+  $('#paste-pick').hidden = !paste.lines.length;
+}
+/* The first line tapped replaces what's in the field; later ones are added on (titles often span two lines) */
+function usePasteLine(btn) {
+  const text = paste.lines[Number(btn.dataset.n)];
+  const field = $(`#book-form [name="${paste.target}"]`);
+  if (!text || !field) return;
+  field.value = paste.used[paste.target] ? (field.value.trim() + ' ' + text).slice(0, 200) : text;
+  paste.used[paste.target] = true;
+  btn.classList.add('used');
 }
 
 function submitBook(form) {
@@ -506,7 +548,7 @@ function yearHtml() {
   </div>`;
   const goalBtn = y === now ? `<div class="btns"><button class="btn small" data-act="goal">${tr(state.goals[y] ? 'changeGoal' : 'setGoal')}</button></div>` : '';
   if (!list.length) {
-    return `<div class="paper-view"><article class="paper">${nav}<p class="none">${tr('yearEmpty', y)}</p>${goalBtn}</article></div>`;
+    return `<div class="paper-view"><article class="paper no-fold">${nav}<p class="none">${tr('yearEmpty', y)}</p>${goalBtn}</article></div>`;
   }
 
   const months = {};
@@ -521,7 +563,7 @@ function yearHtml() {
     return id && catById(id);
   })();
   const average = rated.length ? rated.reduce((s, b) => s + b.rating, 0) / rated.length : 0;
-  return `<div class="paper-view"><article class="paper">${nav}
+  return `<div class="paper-view"><article class="paper no-fold">${nav}
     <div class="shelf"><div class="shelf-scroll" data-year-shelf>${list.map(spineHtml).join('')}</div></div>
     <div class="stats">
       ${stat(list.length, tr(list.length === 1 ? 'statBooksOne' : 'statBooksMany'))}
@@ -784,6 +826,11 @@ document.addEventListener('click', e => {
       });
       break;
     }
+    case 'paste-line': usePasteLine(b); break;
+    case 'paste-target':
+      paste.target = id;
+      document.querySelectorAll('[data-act="paste-target"]').forEach(p => p.setAttribute('aria-pressed', p.dataset.id === id));
+      break;
     case 'add-quote': quoteSheet(null); break;
     case 'edit-quote': quoteSheet(book.quotes.find(q => q.id === id)); break;
     case 'delete-quote': {
@@ -844,6 +891,8 @@ document.addEventListener('input', e => {
     bookById(currentRoute().arg).notes = el.value;
     fitNotes(el);
     changed();
+  } else if (el.id === 'paste-text') {
+    showPasteLines(el.value);
   } else if (el.id === 'book-search') {
     if (currentRoute().name === 'search') ui.query = el.value;
     filterRows(el.value);
