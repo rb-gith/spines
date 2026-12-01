@@ -2,11 +2,15 @@
 
 /* =========================================================
    Spines — your books as colorful spines on a shelf (PWA)
-   All data lives in this device's localStorage.
+   Books live in this device's localStorage, cover photos in its IndexedDB.
+   Nothing is sent anywhere.
    ========================================================= */
 
 const STORE_KEY = 'spines-v1';
 const LANG_KEY = 'spines-lang';
+const DB_NAME = 'spines', DB_STORES = ['covers', 'thumbs'];
+const FULL_SIDE = 1280, FULL_QUALITY = 0.82, THUMB_SIDE = 320, THUMB_QUALITY = 0.78;
+const DATA_FILE = 'spines-data.json';
 const SHELVES = ['reading', 'want', 'finished'];
 const MAX_CATS = 10;
 const BACKUP_AFTER_DAYS = 30;
@@ -36,6 +40,7 @@ const NEUTRALS = [
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 10);
+const cleanId = v => typeof v === 'string' && /^[\w-]{1,60}$/.test(v) ? v : null;
 const hashOf = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -108,6 +113,7 @@ function clean(s) {
       })) : [],
       color: Number.isInteger(b.color) && b.color >= 0 ? b.color : hashOf(b.id),
       moved: Number(b.moved) || 0,
+      cover: cleanId(b.cover),
     };
   });
   const goals = {};
@@ -140,6 +146,82 @@ function changed() {
   if (!state.firstUsed) state.firstUsed = t;
   save();
 }
+
+/* ---------- Cover photos: shrunk once when added, kept in IndexedDB ---------- */
+let db = null;
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => DB_STORES.forEach(s => req.result.createObjectStore(s));
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function dbWrite(fill) {
+  return new Promise((resolve, reject) => {
+    if (!db) { reject(new Error('no storage')); return; }
+    const tx = db.transaction(DB_STORES, 'readwrite');
+    fill(tx);
+    tx.oncomplete = resolve;
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+function dbGet(store, key) {
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(store).objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function dbAll(store) {
+  return new Promise((resolve, reject) => {
+    const found = new Map();
+    const req = db.transaction(store).objectStore(store).openCursor();
+    req.onsuccess = () => { const c = req.result; if (!c) { resolve(found); return; } found.set(c.key, c.value); c.continue(); };
+    req.onerror = () => reject(req.error);
+  });
+}
+const thumbUrls = new Map();
+function setThumb(id, blob) {
+  if (thumbUrls.has(id)) URL.revokeObjectURL(thumbUrls.get(id));
+  thumbUrls.set(id, URL.createObjectURL(blob));
+}
+function dropThumb(id) {
+  if (thumbUrls.has(id)) URL.revokeObjectURL(thumbUrls.get(id));
+  thumbUrls.delete(id);
+}
+function loadImage(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => resolve({ img, url });
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+    img.src = url;
+  });
+}
+function resizeTo(img, side, quality) {
+  const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff';
+  x.fillRect(0, 0, c.width, c.height);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(img, 0, 0, c.width, c.height);
+  return new Promise((resolve, reject) => c.toBlob(b => b ? resolve(b) : reject(new Error('resize failed')), 'image/jpeg', quality));
+}
+async function processPhoto(file) {
+  const { img, url } = await loadImage(file);
+  try { return { full: await resizeTo(img, FULL_SIDE, FULL_QUALITY), thumb: await resizeTo(img, THUMB_SIDE, THUMB_QUALITY) }; }
+  finally { URL.revokeObjectURL(url); }
+}
+async function thumbFrom(blob) {
+  const { img, url } = await loadImage(blob);
+  try { return await resizeTo(img, THUMB_SIDE, THUMB_QUALITY); }
+  finally { URL.revokeObjectURL(url); }
+}
+const deleteCovers = ids => ids.length ? dbWrite(tx => ids.forEach(id => { tx.objectStore('covers').delete(id); tx.objectStore('thumbs').delete(id); })) : Promise.resolve();
 
 const bookById = id => state.books.find(b => b.id === id);
 const catById = id => state.cats.find(c => c.id === id);
@@ -227,8 +309,10 @@ function render() {
     if (filters) ui.filtersX = filters.scrollLeft;
   }
   if (!sameRoute && sheet.open) sheet.close();
+  if (!sameRoute && viewer.open) viewer.close();
 
   const { name, arg } = currentRoute();
+  if (name !== 'add' && name !== 'edit') endCoverDraft();
   document.documentElement.lang = lang;
   const book = arg && bookById(arg);
   if (name === 'add') app.innerHTML = formHtml(null);
@@ -334,7 +418,7 @@ function noticeHtml() {
 }
 
 const creditHtml = () => `<footer class="credit">${tr('madeBy')} · <a href="https://buymeacoffee.com/gionzana" target="_blank" rel="noopener">${tr('coffee')}</a>
-  <span class="credit-more">${tr('moreApps', '<a href="https://github.com/rb-gith?tab=repositories" target="_blank" rel="noopener">github</a>')}</span></footer>`;
+  <span class="credit-more">${tr('moreApps', `<a href="https://rb-gith.github.io/" target="_blank" rel="noopener">${tr('moreAppsLink')}</a>`)}</span></footer>`;
 
 /* ---------- Book lists: all the books on one shelf, or a search of every shelf ---------- */
 /* Accents are ignored, so "levi" also finds "Lévi" */
@@ -393,7 +477,9 @@ function bookHtml(b) {
       <button class="link-btn" data-act="edit">${tr('edit')}</button>
     </header>
     <div class="book-head">
-      <div class="book-spine" style="--w:${spineWidth(b)}px;${colorVars(colorOf(b))}"></div>
+      ${b.cover && thumbUrls.has(b.cover)
+        ? `<button class="book-cover" data-act="view-cover" aria-label="${tr('openCover')}"><img src="${thumbUrls.get(b.cover)}" alt=""></button>`
+        : `<div class="book-spine" style="--w:${spineWidth(b)}px;${colorVars(colorOf(b))}"></div>`}
       <div>
         <h1 class="book-title">${esc(b.title)}</h1>
         ${sub ? `<p class="book-sub">${sub}</p>` : ''}
@@ -429,10 +515,12 @@ function formHtml(b) {
     <span class="pill" style="${vars}"><i></i>${esc(name)}</span></label>`;
   const catChoices = state.cats.map(c => catChoice(c.id, c.name, colorVars(PALETTE[c.slot]), !isNew && b.cat === c.id)).join('');
   const date = isNew ? todayKey() : b.finished || '';
+  startCoverDraft(b);
   return `<div class="paper-view"><form class="paper" id="book-form" data-id="${isNew ? '' : esc(b.id)}">
-    <header class="topbar">
-      <button type="button" class="icon-btn" data-act="back" aria-label="${tr('back')}">‹</button>
+    <header class="topbar form-bar">
+      <button type="button" class="link-btn" data-act="back">${tr('cancel')}</button>
       <h2 class="book-title">${tr(isNew ? 'addBook' : 'editBook')}</h2>
+      <button class="save-pill">${tr(isNew ? 'add' : 'save')}</button>
     </header>
     ${isNew ? pasteHtml() : ''}
     <label class="field"><span>${tr('titleRequired')}</span>
@@ -441,6 +529,7 @@ function formHtml(b) {
       <input type="text" name="author" value="${isNew ? '' : esc(b.author)}" maxlength="200" autocomplete="off"></label>
     <label class="field short"><span>${tr('pages')}</span>
       <input type="number" name="pages" value="${!isNew && b.pages ? b.pages : ''}" min="1" max="99999" step="1" inputmode="numeric"></label>
+    <div class="group"><span class="field-label">${tr('coverPhoto')}</span><div id="cover-box">${coverFieldHtml()}</div></div>
     <div class="group"><span class="field-label">${tr('shelf')}</span><div class="pills">${shelfChoices}</div></div>
     <div class="group"><span class="field-label">${tr('category')}</span><div class="pills">
       ${catChoice('', tr('noCategory'), colorVars(NEUTRALS[2]), isNew || !b.cat)}${catChoices}</div></div>
@@ -450,11 +539,77 @@ function formHtml(b) {
       <label class="field short" style="max-width:190px"><span>${tr('finishedOn')}</span>
         <input type="date" name="finished" value="${date}" max="${todayKey()}"></label>
     </div>
-    <div class="btns">
-      <button class="btn primary grow">${tr('save')}</button>
-      ${isNew ? '' : `<button type="button" class="btn danger" data-act="delete">${tr('delete')}</button>`}
-    </div>
+    ${isNew ? '' : `<div class="btns"><button type="button" class="btn danger" data-act="delete">${tr('delete')}</button></div>`}
   </form></div>`;
+}
+
+/* The form keeps a new cover in memory until Save, so leaving without saving changes nothing */
+let coverDraft = null;
+function startCoverDraft(b) {
+  const key = location.hash;
+  if (coverDraft && coverDraft.key === key) return;
+  endCoverDraft();
+  coverDraft = {
+    key,
+    photo: b && b.cover ? { id: b.cover, saved: true, url: thumbUrls.get(b.cover) } : null,
+    removed: null,
+  };
+}
+function endCoverDraft() {
+  if (coverDraft && coverDraft.photo && !coverDraft.photo.saved) URL.revokeObjectURL(coverDraft.photo.url);
+  coverDraft = null;
+}
+function coverFieldHtml() {
+  const p = coverDraft && coverDraft.photo;
+  if (!p) return `<button type="button" class="cover-add" data-act="add-cover">📷 ${tr('addCover')}</button>`;
+  return `<div class="cover-row">
+    <button type="button" class="cover-thumb" data-act="view-cover" aria-label="${tr('openCover')}"><img src="${p.url || ''}" alt=""></button>
+    <div class="cover-acts">
+      <button type="button" class="link-btn" data-act="add-cover">${tr('changeCover')}</button>
+      <button type="button" class="link-btn danger-text" data-act="remove-cover">${tr('removeCover')}</button>
+    </div>
+  </div>`;
+}
+function refreshCoverField() { const box = $('#cover-box'); if (box) box.innerHTML = coverFieldHtml(); }
+function dropDraftCover() {
+  const p = coverDraft && coverDraft.photo;
+  if (!p) return;
+  if (p.saved) coverDraft.removed = p.id; else URL.revokeObjectURL(p.url);
+  coverDraft.photo = null;
+}
+async function pickCover(file) {
+  if (!file || !coverDraft) return;
+  const draft = coverDraft;
+  toast(tr('preparingPhoto'));
+  try {
+    const { full, thumb } = await processPhoto(file);
+    if (coverDraft !== draft) return;
+    dropDraftCover();
+    draft.photo = { id: uid() + Date.now().toString(36), saved: false, full, thumb, url: URL.createObjectURL(thumb) };
+    $('#toast').hidden = true;
+    refreshCoverField();
+  } catch (e) {
+    toast(tr('photoFailed'));
+  }
+}
+
+/* Full-screen cover: the full photo from storage, or the new one not saved yet */
+const viewer = $('#viewer');
+let viewerUrl = null;
+function openViewer(url, own) {
+  viewerUrl = own ? url : null;
+  viewer.innerHTML = `<img src="${url}" alt=""><button class="icon-btn" aria-label="${tr('close')}">×</button>`;
+  viewer.showModal();
+}
+viewer.addEventListener('click', () => viewer.close());
+viewer.addEventListener('close', () => { if (viewerUrl) URL.revokeObjectURL(viewerUrl); viewerUrl = null; viewer.innerHTML = ''; });
+async function viewCover(id, draft) {
+  if (draft && !draft.saved) { openViewer(URL.createObjectURL(draft.full), true); return; }
+  try {
+    const blob = await dbGet('covers', id);
+    if (blob) { openViewer(URL.createObjectURL(blob), true); return; }
+  } catch (e) { /* fall back to the small one */ }
+  if (thumbUrls.has(id)) openViewer(thumbUrls.get(id), false);
 }
 
 /* Paste text from a cover: the phone's own camera tools (Google Lens, Live Text) copy the text,
@@ -497,16 +652,34 @@ function usePasteLine(btn) {
   btn.classList.add('used');
 }
 
-function submitBook(form) {
+/* A new cover is written to storage first; only if that worked does the book point to it */
+async function saveCoverDraft() {
+  const draft = coverDraft;
+  const fresh = draft && draft.photo && !draft.photo.saved ? draft.photo : null;
+  const removed = draft ? draft.removed : null;
+  if (fresh || removed) {
+    await dbWrite(tx => {
+      if (fresh) { tx.objectStore('covers').put(fresh.full, fresh.id); tx.objectStore('thumbs').put(fresh.thumb, fresh.id); }
+      if (removed) { tx.objectStore('covers').delete(removed); tx.objectStore('thumbs').delete(removed); }
+    });
+    if (fresh) setThumb(fresh.id, fresh.thumb);
+    if (removed) dropThumb(removed);
+  }
+  return draft && draft.photo ? draft.photo.id : null;
+}
+async function submitBook(form) {
   const d = new FormData(form);
   const id = form.dataset.id;
   const shelf = d.get('shelf');
   const pages = parseInt(d.get('pages'), 10) || null;
+  let cover;
+  try { cover = await saveCoverDraft(); }
+  catch (e) { toast(tr('photoSaveFailed')); return; }
   if (id) {
     const b = bookById(id);
     if (!b) return;
     if (shelf !== b.shelf) b.moved = Date.now();
-    Object.assign(b, { title: d.get('title').trim(), author: d.get('author').trim(), pages, shelf, cat: d.get('cat') || null });
+    Object.assign(b, { title: d.get('title').trim(), author: d.get('author').trim(), pages, shelf, cat: d.get('cat') || null, cover });
     b.finished = shelf === 'finished' ? d.get('finished') || null : null;
     if (shelf === 'finished') b.rating = Number(d.get('rating')) || 0;
     changed();
@@ -518,7 +691,7 @@ function submitBook(form) {
     cat: d.get('cat') || null,
     finished: shelf === 'finished' ? d.get('finished') || null : null,
     rating: shelf === 'finished' ? Number(d.get('rating')) || 0 : 0,
-    notes: '', quotes: [], color: state.nextColor++, moved: Date.now(),
+    notes: '', quotes: [], color: state.nextColor++, moved: Date.now(), cover,
   };
   state.books.push(b);
   changed();
@@ -608,7 +781,7 @@ function settingsHtml() {
     <p class="note">${tr('backupNote')}${state.lastBackup ? ' ' + tr('backupLast', fmt(state.lastBackup, { dateStyle: 'medium' })) : ''}</p>
     <div class="btns">
       <button class="btn" data-act="export">${tr('exportBackup')}</button>
-      <label class="btn">${tr('importBackup')}<input type="file" accept="application/json,.json" id="import-file" hidden></label>
+      <label class="btn">${tr('importBackup')}<input type="file" accept=".zip,application/zip,application/x-zip-compressed,application/json,.json" id="import-file" hidden></label>
     </div>
     ${/[?&]demo\b/.test(location.search) ? `<h3>${tr('demo')}</h3><div class="btns">
       <button class="btn" data-act="demo">${tr('loadSample')}</button>
@@ -681,36 +854,86 @@ function catSheet(c) {
   </form>`);
 }
 
-/* ---------- Backup ---------- */
-function exportData() {
-  state.lastBackup = todayKey();
-  state.snoozeUntil = null;
-  save();
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `spines-backup-${todayKey()}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  toast(tr('backupSaved'));
-  render();
-}
-function importFile(input) {
-  const f = input.files[0];
-  if (!f) return;
-  f.text().then(txt => {
-    const s = JSON.parse(txt);
-    if (!valid(s)) throw new Error('bad file');
-    if (!confirm(tr('confirmImport'))) return;
-    state = clean(s);
-    ui.cat = null;
+/* ---------- Backup: one ZIP with the books and their cover photos ---------- */
+async function exportData() {
+  toast(tr('exporting'));
+  try {
+    const files = [];
+    for (const b of state.books) {
+      if (!b.cover || !db) continue;
+      const blob = await dbGet('covers', b.cover);
+      if (blob) files.push({ name: `covers/${b.cover}.jpg`, blob });
+    }
+    state.lastBackup = todayKey();
+    state.snoozeUntil = null;
     save();
+    files.push({ name: DATA_FILE, blob: new Blob([JSON.stringify(Object.assign({ app: 'spines' }, state), null, 2)], { type: 'application/json' }) });
+    const zip = await ZIP.write(files);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(zip);
+    a.download = `spines-backup-${todayKey()}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast(tr('backupSaved'));
     render();
-    toast(tr('backupRestored'));
-  }).catch(() => toast(tr('notBackup')));
+  } catch (e) {
+    toast(tr('backupFailed'));
+  }
+}
+/* Reads a ZIP backup, or an older JSON backup without covers */
+async function importFile(input) {
+  const f = input.files[0];
   input.value = '';
+  if (!f) return;
+  let s, entries = null;
+  try {
+    const head = new Uint8Array(await f.slice(0, 2).arrayBuffer());
+    if (head[0] === 0x50 && head[1] === 0x4B) {
+      entries = await ZIP.read(f);
+      if (!entries.has(DATA_FILE)) throw new Error('no data');
+      s = JSON.parse(await (await entries.get(DATA_FILE)()).text());
+    } else {
+      s = JSON.parse(await f.text());
+    }
+    if (!valid(s)) throw new Error('bad file');
+  } catch (e) {
+    toast(tr('notBackup'));
+    return;
+  }
+  if (!confirm(tr('confirmImport'))) return;
+  const next = clean(s);
+  const photos = [];
+  const wanted = next.books.map(b => b.cover).filter(Boolean);
+  for (let n = 0; entries && n < wanted.length; n++) {
+    const get = entries.get(`covers/${wanted[n]}.jpg`);
+    if (!get) continue;
+    toast(tr('importing', n + 1, wanted.length));
+    try {
+      const full = new Blob([await get()], { type: 'image/jpeg' });
+      photos.push({ id: wanted[n], full, thumb: await thumbFrom(full) });
+    } catch (e) { /* a broken photo is skipped */ }
+  }
+  const kept = new Set(photos.map(p => p.id));
+  next.books.forEach(b => { if (b.cover && !kept.has(b.cover)) b.cover = null; });
+  try {
+    await dbWrite(tx => {
+      tx.objectStore('covers').clear();
+      tx.objectStore('thumbs').clear();
+      photos.forEach(p => { tx.objectStore('covers').put(p.full, p.id); tx.objectStore('thumbs').put(p.thumb, p.id); });
+    });
+  } catch (e) {
+    if (photos.length) { toast(tr('photoSaveFailed')); return; }
+  }
+  thumbUrls.forEach(u => URL.revokeObjectURL(u));
+  thumbUrls.clear();
+  photos.forEach(p => setThumb(p.id, p.thumb));
+  state = next;
+  ui.cat = null;
+  save();
+  render();
+  toast(tr('backupRestored'));
 }
 
 /* Sample data for trying the app (only reachable with ?demo in the URL) */
@@ -780,13 +1003,25 @@ document.addEventListener('click', e => {
     case 'lang': setLang(b.dataset.lang); break;
     case 'demo': loadDemo(); break;
     case 'reset':
-      if (confirm(tr('confirmReset'))) { state = seedState(); save(); back(); }
+      if (confirm(tr('confirmReset'))) {
+        deleteCovers(state.books.map(x => x.cover).filter(Boolean)).catch(() => {});
+        thumbUrls.forEach(u => URL.revokeObjectURL(u));
+        thumbUrls.clear();
+        state = seedState(); save(); back();
+      }
+      break;
+    case 'add-cover': $('#cover-input').click(); break;
+    case 'remove-cover': dropDraftCover(); refreshCoverField(); break;
+    case 'view-cover':
+      if (coverDraft && coverDraft.photo && route.name !== 'book') viewCover(coverDraft.photo.id, coverDraft.photo);
+      else if (book && book.cover) viewCover(book.cover, null);
       break;
     case 'sheet-close': sheet.close(); break;
 
     case 'edit': go('edit/' + encodeURIComponent(book.id)); break;
     case 'delete':
       if (book && confirm(tr('confirmDelete', book.title))) {
+        if (book.cover) { deleteCovers([book.cover]).catch(() => {}); dropThumb(book.cover); }
         state.books = state.books.filter(x => x !== book);
         changed();
         toast(tr('deleted'));
@@ -907,6 +1142,10 @@ document.addEventListener('change', e => {
     changed();
   } else if (el.id === 'import-file') {
     importFile(el);
+  } else if (el.id === 'cover-input') {
+    const file = el.files[0];
+    el.value = '';
+    pickCover(file);
   } else if (el.name === 'shelf' && el.form && el.form.id === 'book-form') {
     $('#finished-fields').hidden = el.value !== 'finished';
   }
@@ -919,6 +1158,13 @@ document.addEventListener('visibilitychange', () => {
 });
 
 render();
+/* Covers load after the first screen; books without storage still work, just without covers */
+openDb().then(async d => {
+  db = d;
+  const thumbs = await dbAll('thumbs');
+  thumbs.forEach((blob, id) => setThumb(id, blob));
+  if (thumbs.size) render();
+}).catch(() => { db = null; });
 
 /* ---------- Offline support ---------- */
 if ('serviceWorker' in navigator) {

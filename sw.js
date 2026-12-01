@@ -1,11 +1,12 @@
 // Bump VERSION whenever any app file changes, so phones download the new version.
-const VERSION = 'v6';
+const VERSION = 'v7';
 const CACHE = 'spines-' + VERSION;
 const ASSETS = [
   './',
   'index.html',
   'styles.css',
   'lang.js',
+  'zip.js',
   'app.js',
   'manifest.webmanifest',
   'icons/icon.svg',

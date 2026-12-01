@@ -23,6 +23,8 @@ A cozy book tracker for your phone. Your books stand as colorful spines on three
   4. Fix any typos before saving.
 
   The app doesn't read photos itself, so nothing is downloaded or sent anywhere.
+- **Add a cover photo:** in the add or edit form, tap **📷 Add a cover photo**, then take a photo or pick one. The book page shows it next to the title; tap it to see it full screen. The photo is made smaller and stays on the phone. Spine colours don't change: they still come from the categories.
+- **Save** is at the top of the add and edit forms, so the keyboard never covers it.
 - **Open a book:** tap its spine. Each shelf scrolls sideways when it fills up.
 - **Find a book:** tap the magnifying glass and type part of a title or author. Accents don't matter, so "levi" also finds "Lévi".
 - **Move a book:** use the shelf buttons on its page. Moving it to **Finished** fills in today's date, which you can change, and asks for a rating, which you can skip.
@@ -75,7 +77,7 @@ You can have up to 10 categories, each with its own color. Tap a category above 
 
 Everything is stored on the phone, in the browser's local storage. Nothing is ever sent anywhere, and nothing is stored in this repo.
 
-App updates don't touch your data, but clearing Chrome's data or changing phones erases it. To keep a copy, use **Settings → Export backup**, and **Import backup** to restore it. Importing replaces everything currently in the app. The app gently reminds you if you've made changes and haven't backed up for 30 days.
+App updates don't touch your data, but clearing Chrome's data or changing phones erases it. To keep a copy, use **Settings → Export backup**: it saves one ZIP file with your books and cover photos. **Import backup** restores it (older JSON backups still work). Cover photos live in the phone's IndexedDB, the rest in localStorage. Importing replaces everything currently in the app. The app gently reminds you if you've made changes and haven't backed up for 30 days.
 
 ## Install on Android
 
@@ -88,7 +90,8 @@ Open the GitHub Pages address in Chrome, then tap **⋮ → Install app**. The a
 | `index.html` | Page shell |
 | `styles.css` | Colors, shelves and the paper look |
 | `lang.js` | All the text, in English and Italian |
-| `app.js` | Books, shelves, categories, goal, statistics and backup |
+| `app.js` | Books, shelves, categories, goal, statistics, cover photos and backup |
+| `zip.js` | A small ZIP writer and reader for the backup, with no libraries |
 | `manifest.webmanifest` | App name, colors and icons for "Install app" |
 | `sw.js` | Offline support |
 | `icons/` | App icons (SVG source + 192 / 512 px PNG) |
